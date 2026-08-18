@@ -92,7 +92,15 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
 This copies the collector to `~\.ironclaw\skills\agent-wallet-audit\scripts\` and
-registers `SKILL.md` with the local IronClaw runtime. Then, in IronClaw chat:
+registers `SKILL.md` with the local IronClaw runtime.
+
+A user-installed skill gets no relative or cross-skill path resolution, so the
+collector has to be named by absolute path. `SKILL.md` in this repository therefore
+carries `{{COLLECTOR_PATH}}` and `{{WORKDIR}}` placeholders instead of any one
+machine's paths; the installer fills them in, and refuses to register the skill if a
+placeholder is left unsubstituted rather than shipping a path that does not exist.
+
+Then, in IronClaw chat:
 
 ```
 $agent-wallet-audit  audit <near-account>

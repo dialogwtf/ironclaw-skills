@@ -33,7 +33,7 @@ If the user does not supply an account, ask for one. Do not guess.
 Run the bundled collector with this exact invocation shape:
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\Zver\.ironclaw\skills\agent-wallet-audit\scripts\audit.ps1 -Account <account> -WindowDays <n> -Json
+powershell -NoProfile -ExecutionPolicy Bypass -File {{COLLECTOR_PATH}} -Account <account> -WindowDays <n> -Json
 ```
 
 ### Parameters
@@ -49,7 +49,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\Zver\.ironclaw\skil
 
 ## Execution discipline
 
-Use exactly one shell call to run the collector. Do not probe the filesystem first, do not verify the script exists, and do not try alternate invocations. If the shell call fails with resource failure_kind `resource` and recovery_hint `wait_then_retry`, wait briefly and retry the same command once. If it fails again, tell the operator the runtime is rate-limiting and to retry shortly. Never respond to a resource failure by issuing more shell calls. Always pass `C:\Users\Zver` as the workdir. Invoke the collector only through the `-File` form shown above with plain `-Parameter value` arguments. Never use `powershell -Command`, never put a `$` in the command, and never wrap the invocation in an extra layer of quotes. Do not put quotes around the script path, because the shell layer double-quotes it and PowerShell then rejects the argument. The collector caches its indexer pull for 10 minutes, so a retry within that window is cheap and returns identical data with `from_cache: true`, which is expected and must not be reported as stale or as an error.
+Use exactly one shell call to run the collector. Do not probe the filesystem first, do not verify the script exists, and do not try alternate invocations. If the shell call fails with resource failure_kind `resource` and recovery_hint `wait_then_retry`, wait briefly and retry the same command once. If it fails again, tell the operator the runtime is rate-limiting and to retry shortly. Never respond to a resource failure by issuing more shell calls. Always pass `{{WORKDIR}}` as the workdir. Invoke the collector only through the `-File` form shown above with plain `-Parameter value` arguments. Never use `powershell -Command`, never put a `$` in the command, and never wrap the invocation in an extra layer of quotes. Do not put quotes around the script path, because the shell layer double-quotes it and PowerShell then rejects the argument. The collector caches its indexer pull for 10 minutes, so a retry within that window is cheap and returns identical data with `from_cache: true`, which is expected and must not be reported as stale or as an error.
 
 ## Fact sheet schema
 

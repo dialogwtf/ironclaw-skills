@@ -161,6 +161,48 @@ complete.
 
 ---
 
+## Run C — an account with nothing to do with either of the above
+
+`root.near`, to show the skill is not tuned to one wallet. Nothing about it was
+prepared: the account was named for the first time in the prompt.
+
+```
+$agent-wallet-audit
+Audit the NEAR account root.near with a 7 day window and -MaxPages 3.
+```
+
+> Books do not balance: reconciliation failed, so totals are unverified. The audit is
+> truncated and must be rerun with a higher `-MaxPages`.
+>
+> | Metric | Value |
+> |---|---|
+> | Balance | `2860.165514 NEAR` |
+> | Signed transactions | `63` |
+> | Gas burnt (lifetime) | `0.01125 NEAR` |
+> | Gas per transaction | `0.000179 NEAR` |
+> | Burn rate per day | `0 NEAR/day` |
+> | Runway in days | `null` |
+> | Failure rate | `3.17%` |
+>
+> Gas was burnt on failed transactions.
+>
+> - **high** `history-truncated`: the indexer returned more than 3 pages.
+> - **medium** `failed-transactions`: 2 of 63 signed transactions failed on chain
+>   (3.17%). Gas is still burnt on failure.
+> - **medium** `large-transfer`: 4 outbound transfer(s) at or above 1 NEAR.
+> - **low** `activity-burst`: 55 transactions signed inside the single hour
+>   2026-04-29 15:00 UTC.
+>
+> Verify independently: https://nearblocks.io/address/root.near
+
+Two things worth noting. The `failed-transactions` flag fires here for the first time
+across these runs — 2 of 63, and the report says plainly that the gas was spent anyway.
+And the account has been idle recently, so burn rate is `0` and `runway_days` comes back
+`null`; the skill reports the null rather than dividing by zero or inventing an
+"infinite runway".
+
+---
+
 ## Standalone collector
 
 No agent runtime required:

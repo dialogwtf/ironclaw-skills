@@ -69,18 +69,18 @@ Write-Host "Collector installed to $dstScripts\audit.ps1" -ForegroundColor Cyan
 
 $content = [System.IO.File]::ReadAllText((Join-Path $srcRoot 'SKILL.md'))
 
-# SKILL.md drives the collector by absolute path, and cross-skill/relative resolution
-# is not available to a user-installed skill -- so the path has to be baked in. Rewrite
-# the authoring machine's paths to this machine's before registering, otherwise the
-# skill runs fine for its author and fails for everyone else.
+# SKILL.md drives the collector by absolute path, and a user-installed skill gets no
+# relative or cross-skill resolution -- so the path has to be baked in at install time.
+# The file in the repository therefore carries placeholders rather than any one
+# machine's paths, and they are filled in here.
 $scriptPath = Join-Path $dstScripts 'audit.ps1'
-$content = $content -replace [regex]::Escape('C:\Users\Zver\.ironclaw\skills\agent-wallet-audit\scripts\audit.ps1'), $scriptPath.Replace('$', '$$')
-$content = $content -replace [regex]::Escape('C:\Users\Zver'), $env:USERPROFILE.Replace('$', '$$')
+$content = $content.Replace('{{COLLECTOR_PATH}}', $scriptPath).Replace('{{WORKDIR}}', $env:USERPROFILE)
 
-# On the authoring machine the rewritten path is identical, so only a leftover path on
-# a *different* machine indicates a substitution that did not take.
-if ($env:USERPROFILE -ne 'C:\Users\Zver' -and $content -match 'C:\\Users\\Zver') {
-    Write-Warning "SKILL.md still references the authoring machine's paths; the skill may not run here."
+# A leftover placeholder means the skill would tell the model to run a path that does
+# not exist. Fail here rather than register something that is broken on first use.
+$leftover = [regex]::Matches($content, '\{\{[A-Z_]+\}\}') | ForEach-Object { $_.Value } | Select-Object -Unique
+if ($leftover) {
+    throw "SKILL.md still contains unsubstituted placeholders: $($leftover -join ', '). Refusing to install."
 }
 
 # Re-installing an existing name returns HTTP 400, so update instead of failing.
