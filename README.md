@@ -125,12 +125,41 @@ The collector is useful on its own, with no agent runtime at all:
 | `-LargeTransferNear` | `1.0` | Flag single outbound transfers at or above this |
 | `-RunwayWarnDays` | `14` | Flag when projected runway falls below this |
 | `-MaxPages` | `60` | Indexer pages to read; raise for busy accounts |
+| `-TimeBudgetSeconds` | `18` | Wall-clock budget for the indexer pull (see below) |
 | `-CacheMinutes` | `10` | Reuse a recent pull instead of re-hitting the indexer |
 | `-NoCache` | off | Force a fresh pull |
 | `-ApiKey` | `$env:NEARBLOCKS_API_KEY` | Lift the anonymous rate limit |
 
 Sample output: [examples/report-agent-wallet.md](examples/report-agent-wallet.md),
 [examples/factsheet-agent-wallet.json](examples/factsheet-agent-wallet.json).
+
+### Time budget and resuming
+
+Agent runtimes cut a shell call off at a fixed timeout — 30 seconds in the IronClaw
+WebUI — and a busy account needs far more indexer paging than that. Asking the model
+for a longer timeout does not work, because the timeout was never ours to set.
+
+So the collector fits the limit instead of fighting it. It stops paging when
+`-TimeBudgetSeconds` runs out, returns everything it has, and reports
+`history_complete: false` — which the reconciliation and the high-severity
+`history-truncated` flag already handle correctly. **Re-running the same command
+resumes where the last run stopped**, so coverage grows monotonically:
+
+```
+run 1:  18.6s  pages=20  signed= 84
+run 2:  21.6s  pages=21  signed= 84   (balance read refused -> flagged stale)
+run 3:  24.0s  pages=24  signed= 99
+run 4:  19.8s  pages=31  signed=148
+```
+
+The same principle applies to every failure on that path. A rate-limited page fetch,
+or even a rate-limited balance read, degrades to a partial audit with an honest flag
+rather than to no audit at all — the `stale-balance` flag above is that case. The one
+thing the collector will not do is present a partial picture as a complete one.
+
+The real cure for a busy account is a NearBlocks API key (`-ApiKey`, or the
+`NEARBLOCKS_API_KEY` environment variable), which lifts the anonymous rate limit and
+lets the audit finish in a single pass.
 
 ## Provenance
 

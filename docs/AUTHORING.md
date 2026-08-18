@@ -117,6 +117,46 @@ nothing — the explorer link was promoted from a rule into part 5 of a mandator
 five-part output structure, restated in three places in the file, and marked as never
 omissible. It has appeared in every run since.
 
+## Round 6 — a production failure
+
+The skill shipped and an operator ran it on a busy account. Both shell calls died:
+
+```
+ERR  shell command timed out after 30s
+ERR  shell command timed out after 30s
+The runtime is rate-limiting or the collector is taking too long. Please retry shortly.
+```
+
+The operator got no audit at all. The skill had been instructing the model to use *"a
+timeout of at least 180 seconds"* — and the WebUI kills a shell call at 30 seconds no
+matter what the model asks for. The instruction was worthless because **the timeout was
+never ours to set.** It had passed every earlier test only because those runs went
+through the API, where the model's chosen timeout is honoured.
+
+The fix belonged in the collector, not the prompt. It now enforces its own wall-clock
+budget and stops paging when it expires, returning a partial fact sheet with
+`history_complete: false` — machinery the skill already handled correctly. Re-running
+resumes from where the last run stopped, so coverage converges over successive runs
+instead of requiring one impossible long call.
+
+Two further bugs surfaced while verifying that fix, both the same mistake in different
+places — treating a failure as a reason to produce nothing:
+
+- The 429 backoff slept 20/40/60s **inside** a 25-second budget, stretching a run to
+  121 seconds. Exactly the runaway the budget existed to prevent. Every sleep, and the
+  per-request timeout, is now clipped to the time actually remaining.
+- A rate-limited balance read threw away a complete cached history. It now falls back
+  to the cached snapshot and raises a `stale-balance` flag.
+
+Measured after the fix, worst case across repeated runs on the account that failed:
+20.0 s against a 30 s ceiling, every run producing output.
+
+And one more runtime quirk, found because the fix's own advice came out mangled. The
+skill told operators to set `NEARBLOCKS_API_KEY`; the secret filter blanked it, so the
+operator was told to *"set `[redacted]`"*. **The filter redacts the plausible-looking
+identifier itself, not just its value** — in generated skill text and in model output
+alike. The skill now points at the collector's `-ApiKey` parameter instead.
+
 ## What the runtime taught us about writing skills
 
 Findings that generalise beyond this skill:

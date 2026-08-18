@@ -1,7 +1,7 @@
 ---
 name: agent-wallet-audit
 description: Audit agent wallet reports for a NEAR account, turning the collector's fact sheet into a reviewed wallet audit so an operator can answer how much gas did my agent burn, view a wallet audit, estimate agent spending report, check wallet burn rate, check wallet runway, inspect failed transactions, perform a NEAR account audit, and verify agent accountability.
-version: 1.3.0
+version: 1.4.0
 ---
 
 # agent-wallet-audit
@@ -46,10 +46,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File {{COLLECTOR_PATH}} -Account 
 - `-RunwayWarnDays` default `14`
 - `-MaxPages` default `60`
 - `-NoCache`
+- `-TimeBudgetSeconds` default `25`
 
 ## Execution discipline
 
 Use exactly one shell call to run the collector. Do not probe the filesystem first, do not verify the script exists, and do not try alternate invocations. If the shell call fails with resource failure_kind `resource` and recovery_hint `wait_then_retry`, wait briefly and retry the same command once. If it fails again, tell the operator the runtime is rate-limiting and to retry shortly. Never respond to a resource failure by issuing more shell calls. Always pass `{{WORKDIR}}` as the workdir. Invoke the collector only through the `-File` form shown above with plain `-Parameter value` arguments. Never use `powershell -Command`, never put a `$` in the command, and never wrap the invocation in an extra layer of quotes. Do not put quotes around the script path, because the shell layer double-quotes it and PowerShell then rejects the argument. The collector caches its indexer pull for 10 minutes, so a retry within that window is cheap and returns identical data with `from_cache: true`, which is expected and must not be reported as stale or as an error.
+
+If `reconciliation.history_complete` is `false` and `reconciliation.stopped_on_budget` is `true`, re-run the same command to extend coverage, but at most twice in one turn. If history is still incomplete after that, stop calling the collector and report the partial audit, saying plainly that it is partial, how many transactions it covers, and that running the audit again will extend it. Never loop until complete. For budget-truncated results, tell the operator they can supply a NearBlocks API key (see the collector's -ApiKey parameter and the project README) to lift the anonymous rate limit and let the audit complete in a single run.
 
 ## Fact sheet schema
 
@@ -234,11 +237,15 @@ Examples:
 
 If `history_complete` is `false`, add that the audit is truncated and must be rerun with a higher `-MaxPages`.
 
+If `stopped_on_budget` is `true`, say plainly that the audit is partial, state how many transactions it covers, and that running it again will extend it.
+
 ### 2) Short metrics table
 
 Include only the seven rows specified above. Do not add extra rows.
 
 If `failed_txns > 0`, explicitly note that gas was burnt on failures.
+
+If `history_complete` is `false`, do not present truncated totals as complete.
 
 ### 3) Flags ordered by severity
 
@@ -261,6 +268,7 @@ Examples:
 - Confirm a new counterparty if one appears unexpectedly.
 - Re-run with a higher `-MaxPages` if history is truncated.
 - Review an unreconciled balance before trusting totals.
+- Supply a NearBlocks API key (-ApiKey, see README) if a busy account is budget-truncated and needs a single-run completion.
 
 ### 5) Verification line
 
@@ -276,6 +284,7 @@ where `<explorer>` is the `explorer` field from the fact sheet.
 - If the collector also writes a markdown report via `-OutFile`, that is supplementary; interpret the JSON fact sheet first.
 - Keep the report concise and operator-friendly.
 - Never imply certainty when `reconciliation.reconciles` is `false` or `history_complete` is `false`.
+- A partial audit is still worth reporting; incomplete is not the same as unusable.
 
 ## Minimum operator response behavior
 

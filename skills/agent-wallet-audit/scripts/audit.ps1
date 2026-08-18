@@ -37,6 +37,17 @@ param(
 
     [int]$MaxPages = 60,
 
+    # Wall-clock budget for the indexer pull. Agent runtimes cut a shell call off at a
+    # fixed timeout (30s in the IronClaw WebUI), and a busy account needs far more
+    # paging than that. Rather than depend on a generous timeout we never control,
+    # stop paging when the budget runs out and report the history as incomplete --
+    # which the reconciliation and `history-truncated` flag already handle correctly.
+    # Successive runs resume where the last one stopped, so coverage converges.
+    # 18s, not 25s: the runtime's 30s ceiling has to also absorb PowerShell start-up and
+    # the final request already in flight when the budget expires. Measured runs landed
+    # at 26s with a 25s budget, which is too close to the edge to be reliable.
+    [int]$TimeBudgetSeconds = 18,
+
     # NearBlocks works without a key, but the anonymous tier rate-limits hard and a
     # busy account needs many pages. Set NEARBLOCKS_API_KEY to lift the ceiling.
     [string]$ApiKey = $env:NEARBLOCKS_API_KEY,
@@ -58,26 +69,34 @@ $API   = 'https://api.nearblocks.io/v1'
 $script:NbHeaders = @{ Accept = 'application/json' }
 if ($ApiKey) { $script:NbHeaders['Authorization'] = "Bearer $ApiKey" }
 
+$script:Deadline = [DateTime]::MaxValue
+
 function Get-NbJson {
     param([string]$Uri)
-    # The anonymous tier rate-limits per minute, so a 429 needs a minute-scale wait,
-    # not exponential milliseconds. Back off rather than produce a half-report --
-    # a truncated audit that looks complete is worse than no audit.
+    # The anonymous tier rate-limits per minute, so a 429 needs a minute-scale wait.
+    # But the wait must never outlive the caller's time budget -- an earlier version
+    # backed off 20/40/60s and blew a 25s budget out to 121s, which is exactly the
+    # runaway that gets a shell call killed by the agent runtime. So every sleep is
+    # clipped to the time actually remaining, and we give up cleanly when it is gone.
     for ($attempt = 1; $attempt -le 4; $attempt++) {
         try {
-            return Invoke-RestMethod -Uri $Uri -TimeoutSec 45 -Headers $script:NbHeaders
+            # Clamp to the budget too. Otherwise a request started just under the
+            # deadline can still hang for its own full timeout and push the process
+            # past the runtime's ceiling -- the exact failure the budget exists to stop.
+            $left = [int][Math]::Ceiling(($script:Deadline - [DateTime]::UtcNow).TotalSeconds)
+            $to   = [Math]::Max(3, [Math]::Min(20, $left))
+            return Invoke-RestMethod -Uri $Uri -TimeoutSec $to -Headers $script:NbHeaders
         } catch {
             $code = $null
             try { $code = [int]$_.Exception.Response.StatusCode } catch {}
-            if ($attempt -eq 4) { throw }
-            if ($code -eq 429) {
-                Write-Verbose "NearBlocks rate limit hit; waiting $(20 * $attempt)s (attempt $attempt/4)."
-                Start-Sleep -Seconds (20 * $attempt)
-            } elseif (-not $code -or $code -ge 500) {
-                Start-Sleep -Seconds (3 * $attempt)
-            } else {
-                throw
+            if ($attempt -eq 4 -or ($code -and $code -ne 429 -and $code -lt 500)) { throw }
+
+            $want      = if ($code -eq 429) { 20 * $attempt } else { 3 * $attempt }
+            $remaining = ($script:Deadline - [DateTime]::UtcNow).TotalSeconds
+            if ($remaining -le 1) {
+                throw "NearBlocks is rate-limiting and the time budget is spent. Re-run to resume, or supply a NearBlocks API key via -ApiKey."
             }
+            Start-Sleep -Seconds ([Math]::Max(1, [Math]::Min($want, $remaining - 1)))
         }
     }
 }
@@ -101,34 +120,81 @@ if (-not $NoCache -and $CacheMinutes -gt 0 -and (Test-Path $cacheFile)) {
     }
 }
 
+$clock = [Diagnostics.Stopwatch]::StartNew()
+$script:Deadline = [DateTime]::UtcNow.AddSeconds($TimeBudgetSeconds)
+
+# A cache entry is both a fast path and a resume point: `exhausted` records whether the
+# previous run reached the end of the history or merely ran out of time.
+$rows      = @()
+$startPage = 1
+$exhausted = $false
+$fromCache = $false
+
 if ($cached) {
-    $acct = $cached.account
-    $rows = @($cached.rows)
-    $page = [int]$cached.pages_read
+    $rows      = @($cached.rows)
+    $startPage = [int]$cached.pages_read + 1
+    $exhausted = [bool]$cached.exhausted
     $fromCache = $true
-} else {
-    $fromCache = $false
+}
 
-    $acctResp = Get-NbJson "$API/account/$Account"
-    $acct     = $acctResp.account | Select-Object -First 1
-    if (-not $acct) { throw "Account '$Account' not found on NEAR mainnet." }
+# Balance drives runway and the reconciliation, so it is read fresh on every run --
+# one request. If even that is refused, fall back to cache and say so.
+$acct         = $null
+$balanceStale = $false
+try {
+    $acct = (Get-NbJson "$API/account/$Account").account | Select-Object -First 1
+} catch {
+    # Same principle as the paging loop: a rate-limited balance read is not a reason to
+    # produce nothing when the history is already on disk. Fall back to the cached
+    # snapshot and mark the balance stale, so runway is read with the right suspicion.
+    if ($cached -and $cached.account) {
+        $acct         = $cached.account
+        $balanceStale = $true
+    } else {
+        throw ("Could not read account state for '{0}': {1}" -f $Account, $_.Exception.Message)
+    }
+}
+if (-not $acct) { throw "Account '$Account' not found on NEAR mainnet." }
 
-    $rows = @()
-    for ($page = 1; $page -le $MaxPages; $page++) {
-        $resp = Get-NbJson "$API/account/$Account/txns?per_page=25&page=$page"
-        if (-not $resp.txns -or $resp.txns.Count -eq 0) { break }
+$budgetHit  = $false
+$fetchError = $null
+$page       = $startPage - 1
+
+if (-not $exhausted) {
+    for ($page = $startPage; $page -le $MaxPages; $page++) {
+        if ($clock.Elapsed.TotalSeconds -ge $TimeBudgetSeconds) { $budgetHit = $true; break }
+        try {
+            $resp = Get-NbJson "$API/account/$Account/txns?per_page=25&page=$page"
+        } catch {
+            # Losing the indexer mid-pull is not a reason to produce nothing. Keep the
+            # pages already read, mark the history incomplete, and let the caller see a
+            # partial audit that says plainly that it is partial.
+            $fetchError = $_.Exception.Message
+            $budgetHit  = $true
+            break
+        }
+        if (-not $resp.txns -or $resp.txns.Count -eq 0) { $exhausted = $true; break }
         $rows += $resp.txns
-        if ($resp.txns.Count -lt 25) { break }
+        if ($resp.txns.Count -lt 25) { $exhausted = $true; break }
         Start-Sleep -Milliseconds 350
     }
+    if (-not $exhausted -and -not $budgetHit -and $page -gt $MaxPages) { $page = $MaxPages + 1 }
+} else {
+    $page = $startPage - 1
+}
 
-    if (-not $NoCache -and $CacheMinutes -gt 0) {
-        try {
-            if (-not (Test-Path $cacheDir)) { New-Item -ItemType Directory -Path $cacheDir -Force | Out-Null }
-            $payload = [ordered]@{ account = $acct; rows = $rows; pages_read = $page }
-            [System.IO.File]::WriteAllText($cacheFile, ($payload | ConvertTo-Json -Depth 12 -Compress), (New-Object System.Text.UTF8Encoding($false)))
-        } catch { Write-Verbose "Cache write skipped: $_" }
-    }
+if ($fetchError -and $rows.Count -eq 0) {
+    throw ("Could not read any transaction history for '{0}': {1}" -f $Account, $fetchError)
+}
+
+$pagesRead = [Math]::Max(0, [Math]::Min($page, $MaxPages))
+
+if (-not $NoCache -and $CacheMinutes -gt 0) {
+    try {
+        if (-not (Test-Path $cacheDir)) { New-Item -ItemType Directory -Path $cacheDir -Force | Out-Null }
+        $payload = [ordered]@{ account = $acct; rows = $rows; pages_read = $pagesRead; exhausted = $exhausted }
+        [System.IO.File]::WriteAllText($cacheFile, ($payload | ConvertTo-Json -Depth 12 -Compress), (New-Object System.Text.UTF8Encoding($false)))
+    } catch { Write-Verbose "Cache write skipped: $_" }
 }
 
 if (-not $acct) { throw "Account '$Account' not found on NEAR mainnet." }
@@ -261,7 +327,7 @@ $peakHour = $hourBuckets.GetEnumerator() | Sort-Object Value -Descending | Selec
 # account's refund, or -- the reason to care -- history the indexer did not return),
 # and the totals below must not be trusted as complete.
 
-$historyComplete = ($page -le $MaxPages)
+$historyComplete = $exhausted
 $expected        = $depositIn - $depositOut - $feeTotal
 $unexplained     = $balanceNear - $expected
 $reconciles      = ([Math]::Abs($unexplained) -lt 0.0001) -and $historyComplete
@@ -315,14 +381,33 @@ if ($peakHour -and $peakHour.Value -ge 20) {
         detail   = ("{0} transactions signed inside the single hour {1}:00 UTC -- check this was a batch, not a retry loop." -f $peakHour.Value, $peakHour.Key)
     }
 }
+if ($balanceStale) {
+    $flags += [pscustomobject]@{
+        severity = 'medium'
+        code     = 'stale-balance'
+        detail   = 'The indexer refused the balance read, so the balance came from cache. Runway and reconciliation may be out of date.'
+    }
+}
 if ($deleted) {
     $flags += [pscustomobject]@{ severity = 'high'; code = 'account-deleted'; detail = 'This account has been deleted on chain.' }
 }
 if (-not $historyComplete) {
+    $why = if ($fetchError) {
+        ("the indexer stopped responding after {0} pages ({1})" -f $pagesRead, $fetchError)
+    } elseif ($budgetHit) {
+        ("the {0}s time budget ran out after {1} pages" -f $TimeBudgetSeconds, $pagesRead)
+    } else {
+        ("the {0}-page cap was reached" -f $MaxPages)
+    }
+    $how = if ($budgetHit) {
+        'Re-run the same command: each run resumes where the last one stopped, so repeat until this flag clears.'
+    } else {
+        'Re-run with a higher -MaxPages.'
+    }
     $flags += [pscustomobject]@{
         severity = 'high'
         code     = 'history-truncated'
-        detail   = ("The indexer returned more than {0} pages; totals cover only the most recent slice. Re-run with a higher -MaxPages." -f $MaxPages)
+        detail   = ("Totals cover only the most recent {0} transactions because {1}. {2}" -f $signed.Count, $why, $how)
     }
 } elseif (-not $reconciles) {
     $flags += [pscustomobject]@{
@@ -365,6 +450,7 @@ $report = [ordered]@{
     account_deleted     = $deleted
     balance_near        = [Math]::Round($balanceNear, 6)
     from_cache          = $fromCache
+    balance_stale       = $balanceStale
     activity = [ordered]@{
         signed_txns      = $signed.Count
         inbound_txns     = $inbound.Count
@@ -386,10 +472,13 @@ $report = [ordered]@{
         near_received        = [Math]::Round($depositIn, 6)
     }
     reconciliation = [ordered]@{
-        history_complete = $historyComplete
-        reconciles       = $reconciles
-        expected_near    = [Math]::Round($expected, 6)
-        unexplained_near = [Math]::Round($unexplained, 6)
+        history_complete    = $historyComplete
+        reconciles          = $reconciles
+        expected_near       = [Math]::Round($expected, 6)
+        unexplained_near    = [Math]::Round($unexplained, 6)
+        pages_read          = $pagesRead
+        stopped_on_budget   = $budgetHit
+        elapsed_seconds     = [Math]::Round($clock.Elapsed.TotalSeconds, 1)
     }
     reliability = [ordered]@{
         failed_txns      = $failed.Count
