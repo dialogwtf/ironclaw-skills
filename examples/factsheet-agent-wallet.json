@@ -1,0 +1,79 @@
+{
+    "schema":  "agent-wallet-audit/v1",
+    "generated_utc":  "2026-08-18T11:13:57Z",
+    "account":  "70d6bf37d86466dcd8c1cc8e1f0520b3e2e7ec64456c814a89b6b10850d0cf65",
+    "explorer":  "https://nearblocks.io/address/70d6bf37d86466dcd8c1cc8e1f0520b3e2e7ec64456c814a89b6b10850d0cf65",
+    "account_created_utc":  "2026-08-17 18:33:53",
+    "account_deleted":  false,
+    "balance_near":  0.483583,
+    "from_cache":  true,
+    "activity":  {
+                     "signed_txns":  61,
+                     "inbound_txns":  1,
+                     "first_signed_utc":  "2026-08-17 19:47:00",
+                     "last_signed_utc":  "2026-08-18 10:32:15",
+                     "window_days":  2,
+                     "signed_in_window":  61,
+                     "peak_hour_utc":  "2026-08-18 10",
+                     "peak_hour_txns":  50
+                 },
+    "spend":  {
+                  "gas_near_total":  0.011417,
+                  "gas_near_avg_per_txn":  0.000187,
+                  "gas_near_in_window":  0.011417,
+                  "burn_near_per_day":  0.005708,
+                  "runway_days":  84,
+                  "near_sent_out":  0.005,
+                  "near_self_transfer":  0.0011,
+                  "near_received":  0.5
+              },
+    "reconciliation":  {
+                           "history_complete":  true,
+                           "reconciles":  true,
+                           "expected_near":  0.483583,
+                           "unexplained_near":  0
+                       },
+    "reliability":  {
+                        "failed_txns":  0,
+                        "failure_rate_pct":  0,
+                        "failed_in_window":  0,
+                        "failures":  [
+
+                                     ]
+                    },
+    "counterparties":  [
+                           {
+                               "account":  "ramankuntsevich.tg",
+                               "txns":  50,
+                               "near_sent":  0.005,
+                               "failures":  0,
+                               "first_seen_utc":  "2026-08-18 10:29:59"
+                           },
+                           {
+                               "account":  "70d6bf37d86466dcd8c1cc8e1f0520b3e2e7ec64456c814a89b6b10850d0cf65",
+                               "txns":  11,
+                               "near_sent":  0.0011,
+                               "failures":  0,
+                               "first_seen_utc":  "2026-08-17 19:47:00"
+                           }
+                       ],
+    "actions":  [
+                    {
+                        "action":  "TRANSFER",
+                        "count":  61
+                    }
+                ],
+    "top_methods":  [
+
+                    ],
+    "large_transfers":  [
+
+                        ],
+    "flags":  [
+                  {
+                      "severity":  "low",
+                      "code":  "activity-burst",
+                      "detail":  "50 transactions signed inside the single hour 2026-08-18 10:00 UTC -- check this was a batch, not a retry loop."
+                  }
+              ]
+}
